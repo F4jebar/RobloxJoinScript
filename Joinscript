@@ -1,0 +1,104 @@
+-- Auto-Wait Join From Profile Link (Works on executors with HTTP requests)
+
+-- Detect HTTP request function
+local http = syn and syn.request
+    or http_request
+    or request
+    or (fluxus and fluxus.request)
+    or nil
+
+if not http then
+    warn("Your executor does not support HTTP requests!")
+    return
+end
+
+local HttpService = game:GetService("HttpService")
+local TeleportService = game:GetService("TeleportService")
+local Players = game:GetService("Players")
+
+-- GUI setup
+local ScreenGui = Instance.new("ScreenGui", game.CoreGui)
+local Frame = Instance.new("Frame", ScreenGui)
+Frame.Size = UDim2.new(0, 300, 0, 150)
+Frame.Position = UDim2.new(0.5, -150, 0.5, -75)
+Frame.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
+
+local TextBox = Instance.new("TextBox", Frame)
+TextBox.Size = UDim2.new(0, 280, 0, 40)
+TextBox.Position = UDim2.new(0, 10, 0, 10)
+TextBox.PlaceholderText = "Enter Roblox profile link"
+TextBox.Text = ""
+TextBox.BackgroundColor3 = Color3.fromRGB(50, 50, 50)
+TextBox.TextColor3 = Color3.fromRGB(255, 255, 255)
+
+local Button = Instance.new("TextButton", Frame)
+Button.Size = UDim2.new(0, 280, 0, 40)
+Button.Position = UDim2.new(0, 10, 0, 60)
+Button.Text = "Start Auto-Join"
+Button.BackgroundColor3 = Color3.fromRGB(0, 170, 255)
+Button.TextColor3 = Color3.fromRGB(255, 255, 255)
+
+local Status = Instance.new("TextLabel", Frame)
+Status.Size = UDim2.new(0, 280, 0, 30)
+Status.Position = UDim2.new(0, 10, 0, 110)
+Status.Text = "Idle"
+Status.BackgroundTransparency = 1
+Status.TextColor3 = Color3.fromRGB(255, 255, 255)
+
+-- Function to start auto-join
+local function startJoin(profileLink)
+    local userId = profileLink:match("users/(%d+)/profile")
+    if not userId then
+        Status.Text = "Invalid profile link!"
+        return
+    end
+
+    Status.Text = "Waiting for slot..."
+    while true do
+        local presenceResponse = http({
+            Url = "https://presence.roblox.com/v1/presence/users",
+            Method = "POST",
+            Headers = { ["Content-Type"] = "application/json" },
+            Body = HttpService:JSONEncode({ userIds = { tonumber(userId) } })
+        })
+
+        if presenceResponse and presenceResponse.Body then
+            local presenceData = HttpService:JSONDecode(presenceResponse.Body)
+            local presence = presenceData.userPresences and presenceData.userPresences[1]
+
+            if presence and presence.placeId and presence.gameId then
+                local serverResponse = http({
+                    Url = string.format(
+                        "https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100",
+                        presence.placeId
+                    ),
+                    Method = "GET"
+                })
+
+                if serverResponse and serverResponse.Body then
+                    local servers = HttpService:JSONDecode(serverResponse.Body)
+                    for _, server in ipairs(servers.data) do
+                        if server.id == presence.gameId then
+                            if server.playing < server.maxPlayers then
+                                Status.Text = "Joining..."
+                                TeleportService:TeleportToPlaceInstance(presence.placeId, presence.gameId, Players.LocalPlayer)
+                                return
+                            else
+                                Status.Text = "Server full, retrying..."
+                            end
+                        end
+                    end
+                end
+            else
+                Status.Text = "Player not in game."
+            end
+        end
+
+        task.wait(10) -- Wait 10 seconds before retry
+    end
+end
+
+-- Button click event
+Button.MouseButton1Click:Connect(function()
+    startJoin(TextBox.Text)
+end)
